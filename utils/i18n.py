@@ -1,0 +1,28 @@
+from fluent_compiler.bundle import FluentBundle
+
+from fluentogram import FluentTranslator, TranslatorHub
+
+
+def create_translator_hub() -> TranslatorHub:
+    # import pathlib
+    # p = pathlib.Path(__file__)
+    # print(p.parents[0])
+    translator_hub = TranslatorHub(
+        {
+            "ru": ("ru", "en"),
+            "en": ("en", "ru")
+        },
+        [
+            FluentTranslator(
+                locale="ru",
+                translator=FluentBundle.from_files(
+                    locale="ru-RU",
+                    filenames=["locales/ru/txt.ftl", "locales/ru/feedback.ftl"])),
+            FluentTranslator(
+                locale="en",
+                translator=FluentBundle.from_files(
+                    locale="en-US",
+                    filenames=["locales/en/txt.ftl", "locales/en/feedback.ftl"]))
+        ],
+    )
+    return translator_hub
