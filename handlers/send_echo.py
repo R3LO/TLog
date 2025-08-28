@@ -33,117 +33,97 @@ async def send_echo(message: Message, i18n: TranslatorRunner, bot: Bot, state: F
     user_call = user[1].upper()
     raw_text = message.text.strip() if message.text else ''
 
-    search_query = None
-
-    # === 1. Поиск по @call (берём первое)
-    at_match = re.search(r'@([A-Z0-9]{2,})', raw_text.upper())
-    if at_match:
-        search_query = at_match.group(1)
-    else:
-        # === 2. Поиск по режиму: FT4/FT8, FT8, FT4, CW, SSB, DIGI
-        if 'FT4/FT8' in raw_text.upper():
-            parts = raw_text.split()
-            search_query = parts[3].upper()
-        elif 'FT8' in raw_text.upper():
-            parts = raw_text.split()
-            if len(parts) > 5:
-                search_query = parts[5].upper()
-        elif 'FT4' in raw_text.upper():
-            parts = raw_text.split()
-            if len(parts) > 5:
-                search_query = parts[5].upper()
-        elif 'CW' in raw_text.upper() or 'SSB' in raw_text.upper() or 'DIGI' in raw_text.upper():
-            parts = raw_text.split()
-            if len(parts) >= 4:
-                search_query = parts[3].upper()
-
-        # === 3. Простой ввод: первое слово из 2+ символов
-        else:
-            clean = re.search(r'[A-Z0-9]{2,}', raw_text.upper())
-            if clean:
-                search_query = clean.group()
-
-    # === Удаляем сообщение пользователя сразу после обработки (если это не команда)
+    # Удаляем сообщение пользователя сразу после обработки
     try:
         await bot.delete_message(chat_id=message.chat.id, message_id=message.message_id)
     except:
         pass  # Сообщение не удаляется, если бот не может (например, в личке)
 
-    # === Если нашли запрос — ищем ===
-    if search_query:
-        try:
-            q = db.search_qso_data(user_call, search_query)
-            if not q:
-                # ❌ Ничего не найдено
-                sent = await bot.send_message(
-                    message.from_user.id,
-                    i18n.search.notfound(call=user_call, query=search_query)
-                )
-                await asyncio.sleep(5)
-                try:
-                    await bot.delete_message(chat_id=message.from_user.id, message_id=sent.message_id)
-                except:
-                    pass
-                return
+    # === Поиск по любой введенной информации ===
+    search_query = raw_text.upper().strip()
 
-            # Подготавливаем результаты
-            all_results = []
-            for row in q:
-                date, time, call, band, mode, loc, qsl = row[:7]
-                formatted_date = f"{date[8:10]}-{date[5:7]}-{date[:4]}"
-                loc = loc[:4] if loc and len(loc) >= 4 else "-"
-                qsl_tag = "L" if qsl == 'Y' else ""
-                tlog_tag = ""
-                chk_tlog = db.check_for_tlog(user_call, call, date, time, band, mode)
-                tlog_tag = "T" if chk_tlog else ""
+    # Если есть пробелы - берем только первое слово (до первого пробела)
+    if ' ' in search_query:
+        search_query = search_query.split(' ')[0]
 
-                all_results.append({
-                    'call': call,
-                    'date': formatted_date,
-                    'mode': mode,
-                    'loc': loc,
-                    'qsl': qsl_tag,
-                    'tlog': tlog_tag
-                })
+    # Очищаем запрос от лишних символов, оставляем только буквы, цифры и /
+    search_query = re.sub(r'[^A-Z0-9/]', '', search_query)
 
-            # Сортируем по дате: сначала свежие
-            all_results.sort(
-                key=lambda x: x['date'][6:10] + x['date'][3:5] + x['date'][:2],
-                reverse=True
-            )
+    # Если запрос слишком короткий (менее 2 символов)
+    if len(search_query) < 2:
+        await bot.send_message(
+            message.from_user.id,
+            i18n.search.too_short(),
+            reply_markup=interlinemenu(i18n)
+        )
+        return
 
-            # Сохраняем для пагинации
-            user_id = message.from_user.id
-            user_search_data[user_id] = {
-                'all_results': all_results,
-                'current_page': 0,
-                'search_query': search_query,
-                'user': user_call,
-                'total_results': len(all_results),
-                'message_id': None
-            }
-
-            await send_page(user_id, bot, i18n)
-
-        except Exception as e:
-            print(f"Error in search: {e}")
+    # === Выполняем поиск ===
+    try:
+        q = db.search_qso_data(user_call, search_query)
+        if not q:
+            # ❌ Ничего не найдено
             sent = await bot.send_message(
                 message.from_user.id,
-                i18n.search.error(call=user_call)
+                i18n.search.notfound(call=user_call, query=search_query)
             )
             await asyncio.sleep(5)
             try:
                 await bot.delete_message(chat_id=message.from_user.id, message_id=sent.message_id)
             except:
                 pass
+            return
 
-    # === Если ничего не распознано ===
-    else:
-        await bot.send_message(
-            message.from_user.id,
-            i18n.wwrong(),
-            # reply_markup=interlinemenu(i18n)
+        # Подготавливаем результаты
+        all_results = []
+        for row in q:
+            date, time, call, band, mode, loc, qsl = row[:7]
+            formatted_date = f"{date[8:10]}-{date[5:7]}-{date[:4]}"
+            loc = loc[:4] if loc and len(loc) >= 4 else "-"
+            qsl_tag = "L" if qsl == 'Y' else ""
+            tlog_tag = ""
+            chk_tlog = db.check_for_tlog(user_call, call, date, time, band, mode)
+            tlog_tag = "T" if chk_tlog else ""
+
+            all_results.append({
+                'call': call,
+                'date': formatted_date,
+                'mode': mode,
+                'loc': loc,
+                'qsl': qsl_tag,
+                'tlog': tlog_tag
+            })
+
+        # Сортируем по дате: сначала свежие
+        all_results.sort(
+            key=lambda x: x['date'][6:10] + x['date'][3:5] + x['date'][:2],
+            reverse=True
         )
+
+        # Сохраняем для пагинации
+        user_id = message.from_user.id
+        user_search_data[user_id] = {
+            'all_results': all_results,
+            'current_page': 0,
+            'search_query': search_query,
+            'user': user_call,
+            'total_results': len(all_results),
+            'message_id': None
+        }
+
+        await send_page(user_id, bot, i18n)
+
+    except Exception as e:
+        print(f"Error in search: {e}")
+        sent = await bot.send_message(
+            message.from_user.id,
+            i18n.search.error(call=user_call)
+        )
+        await asyncio.sleep(5)
+        try:
+            await bot.delete_message(chat_id=message.from_user.id, message_id=sent.message_id)
+        except:
+            pass
 
 
 async def send_page(user_id: int, bot: Bot, i18n: TranslatorRunner):
